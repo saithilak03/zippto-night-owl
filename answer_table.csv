@@ -1,0 +1,13 @@
+question,answer,query
+Delivered orders after cleaning (all 16 weeks),316981,COUNT(*) on clean delivered orders
+Net GMV by city since launch,"{""Mumbai"": 29269154.09, ""Bengaluru"": 29005912.43, ""Gurugram"": 17091101.03, ""Hyderabad"": 14288345.66}",SUM(gmv + linked_negative_refund) GROUP BY city ORDER BY net_gmv DESC
+Night share since launch (%),21.52512421540615,100 * COUNT_IF(hour < 4) / COUNT(*)
+AOV night and day,"{""Day"": 554.1784807387207, ""Night"": 574.7316725750993}",AVG(gmv) GROUP BY period
+On-time % night and day,"{""Day"": 69.61038771138422, ""Night"": 66.21531572353867}",100 * AVG(delivered_minutes <= promised_minutes) GROUP BY period
+Contribution margin/order night and day,"{""Day"": 88.43648752933608, ""Night"": 15.746508804008851}",(SUM(variable_cm) - SUM(fixed_night_store_cost)) / COUNT(*) GROUP BY period
+City with lowest night CM/order,Hyderabad,City-level night CM/order ORDER BY cm_per_order ASC LIMIT 1
+Night repeat rate (%),43.447364824853096,100 * COUNT_IF(customer_night_orders >= 2) / COUNT(*) on customer aggregates
+Refund rate night and day (%),"{""Day"": 1.9955288895503096, ""Night"": 1.7496643998635806}",100 * -SUM(linked_refund) / SUM(gmv) GROUP BY period
+Duplicate raw rows removed,3702,COUNT(raw) - COUNT(DISTINCT order_id)
+Raw UTC rows,102224,COUNT_IF(source_system = 'legacy_pos') on raw rows
+Experiment orders per assigned user and lift,"{""free"": 0.8971940468290833, ""control"": 0.8892928906324754, ""lift"": 0.888476257916393}",Night delivered orders / all assigned users by group; 100*(free/control-1)
