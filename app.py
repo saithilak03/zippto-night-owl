@@ -14,7 +14,7 @@ ALIASES = {
  'net_gmv':['net_gmv','net_revenue','gmv_net'], 'gmv':['gmv','gross_merchandise_value','order_value','subtotal','item_total','basket_value','items_total','cart_value','order_amount','total_amount'],
  'discount':['discount','discount_amount','promo_discount','promo_amount','coupon_discount','promo_value','discount_value'], 'refund':['refund','refund_amount','refund_value','refunded_amount'],
  'fee':['delivery_fee','delivery_charge','delivery_fee_amount'], 'cost':['cost','cost_amount','rider_cost','delivery_cost','cost_per_order','amount','cost_inr','cost_per_hour','rider_cost_per_hour'],
- 'delivery':['delivery_minutes','delivery_time_minutes','delivery_duration_minutes','delivery_duration','delivery_time_mins','delivery_mins','delivery_time_min'],
+ 'delivery':['delivered_minutes','delivery_minutes','delivery_time_minutes','delivery_duration_minutes','delivery_duration','delivery_time_mins','delivery_mins','delivery_time_min'],
  'delivered':['delivered_at','delivery_timestamp','delivery_time','actual_delivery_time'], 'promised':['promised_at','promised_delivery_time','eta','promised_time'],
  'group':['experiment_group','variant','group','treatment','assignment','arm'], 'night_enabled':['night_enabled','is_night_enabled','night_eligible','is_night_eligible','night_eligible_flag','night_enabled_flag'],
  'hour':['hour','hour_of_day','local_hour','ist_hour'], 'date':['date','order_date','cost_date','week','week_start'], 'promo':['promo_code','coupon_code','promotion','promo_id'],
@@ -114,13 +114,39 @@ def prepare(raw,stores,customers,riders,exp):
         official_basis='Unavailable: GMV column not recognized'
     d['_net']=d['_official_net']
     basis=official_basis
-    dur=pick(d,'delivery'); delivered=pick(d,'delivered')
-    d['_delivery']=num(d[dur]) if dur else np.nan
-    if delivered: d['_delivery']=d['_delivery'].fillna((parse_time(d[delivered])-d['_time']).dt.total_seconds()/60)
+    dur=pick(d,'delivery')
+    delivered=pick(d,'delivered')
+    promised=pick(d,'promised')
+
+    # Actual delivery duration in minutes
+    d['_delivery']=num(d['delivered_minutes']) if 'delivered_minutes' in d.columns else np.nan
+
+    # Fallback: calculate duration using timestamps
+    if delivered:
+        d['_delivery']=d['_delivery'].fillna(
+            (parse_time(d[delivered])-d['_time']).dt.total_seconds()/60
+        )
+
+    # Remove invalid delivery durations
     d.loc[(d['_delivery']<0)|(d['_delivery']>1440),'_delivery']=np.nan
-    promised=pick(d,'promised'); d['_late']=pd.Series(pd.NA,index=d.index,dtype='boolean')
-    if promised and delivered:
-        actual=parse_time(d[delivered]); target=parse_time(d[promised]); ok=actual.notna()&target.notna(); d.loc[ok,'_late']=actual[ok]>target[ok]
+
+    # Late delivery calculation
+    d['_late']=pd.Series(pd.NA,index=d.index,dtype='boolean')
+
+    if 'promised_minutes' in d.columns:
+        target_minutes=num(d['promised_minutes'])
+        ok=d['_delivery'].notna() & target_minutes.notna()
+
+        d.loc[ok,'_late']=(
+            d.loc[ok,'_delivery']>target_minutes[ok]
+        )
+
+    elif promised and delivered:
+        actual=parse_time(d[delivered])
+        target=parse_time(d[promised])
+        ok=actual.notna() & target.notna()
+
+        d.loc[ok,'_late']=actual[ok]>target[ok]
     city=pick(d,'city')
     if city:
         original=d[city].astype('string').str.strip()
@@ -167,6 +193,117 @@ period=st.sidebar.selectbox('Period',['All hours','Night (00:00–04:00)','Day (
 if period!='All hours': x=x[x['_night']==(period.startswith('Night'))]
 st.sidebar.caption(f'{len(x):,} filtered orders • Unknown hours excluded from day/night comparisons.')
 if x.empty: st.warning('No orders match the current filters.'); st.stop()
+    # PASTE official_answers() HERE
+def official_answers():
+    launch = pd.Timestamp('2026-09-28')
+    post = d[d['_date'] >= launch].copy()
+
+    known = post[post['_night'].notna()].copy()
+    night = known[known['_night'] == True]
+    day = known[known['_night'] == False]
+
+    def safe_pct(a, b):
+        return round(100 * a / b, 2) if b else np.nan
+
+    def avg(frame, col):
+        return round(frame[col].mean(), 2)
+
+    def ontime(frame):
+        valid = frame['_late'].dropna()
+        return safe_pct((valid == False).sum(), len(valid))
+
+    q1 = len(d)
+
+    q2 = 'Pending refund calculation'
+
+    q3 = safe_pct(len(night), len(known))
+
+    q4 = (
+        f"Night: ₹{avg(night, '_gmv'):,.2f} | "
+        f"Day: ₹{avg(day, '_gmv'):,.2f}"
+    )
+
+    q5 = (
+        f"Night: {ontime(night)}% | "
+        f"Day: {ontime(day)}%"
+    )
+
+    q6 = 'Pending cost calculation'
+
+    q7 = 'Pending city contribution margin'
+
+    customer = pick(night, 'customer_id')
+
+    if customer:
+        counts = night.groupby(customer).size()
+        q8 = safe_pct((counts >= 2).sum(), len(counts))
+    else:
+        q8 = 'Customer ID unavailable'
+
+    q9 = 'Pending refund calculation'
+
+    q10 = meta['duplicates']
+
+    if 'source_system' in raw.columns:
+        q11 = int(
+            raw['source_system']
+            .astype(str)
+            .str.lower()
+            .eq('legacy_pos')
+            .sum()
+        )
+    else:
+        q11 = 'UTC source unavailable'
+
+    q12 = 'Pending experiment calculation'
+
+    rows = [
+        (1, 'Delivered orders after cleaning', q1,
+         "SELECT COUNT(*) FROM clean_orders WHERE status='DELIVERED';"),
+
+        (2, 'Net GMV by city since launch', q2,
+         "SELECT city, SUM(gmv-refund) AS net_gmv FROM orders WHERE date >= '2026-09-28' GROUP BY city ORDER BY net_gmv DESC;"),
+
+        (3, 'Night order share (%)', f'{q3}%',
+         "SELECT 100.0*SUM(is_night)/COUNT(*) FROM orders WHERE date >= '2026-09-28';"),
+
+        (4, 'Night vs day average order value', q4,
+         "SELECT period, AVG(gmv) FROM orders WHERE date >= '2026-09-28' GROUP BY period;"),
+
+        (5, 'Night vs day on-time percentage', q5,
+         "SELECT period, 100.0*AVG(delivered_minutes <= promised_minutes) FROM orders WHERE date >= '2026-09-28' GROUP BY period;"),
+
+        (6, 'Contribution margin per order', q6,
+         "SELECT period, (SUM(net_revenue)-SUM(rider_cost)-SUM(packaging_cost)-SUM(store_cost))/COUNT(*) FROM orders GROUP BY period;"),
+
+        (7, 'Most negative night contribution margin city', q7,
+         "SELECT city, SUM(contribution_margin)/COUNT(*) AS cm FROM night_orders GROUP BY city ORDER BY cm ASC LIMIT 1;"),
+
+        (8, 'Night repeat rate (%)', f'{q8}%',
+         "SELECT 100.0*COUNT_IF(night_orders>=2)/COUNT(*) FROM customer_night_order_counts;"),
+
+        (9, 'Night vs day refund rate', q9,
+         "SELECT period, 100.0*SUM(refunded_gmv)/SUM(gmv) FROM orders GROUP BY period;"),
+
+        (10, 'Duplicate order rows removed', q10,
+         "SELECT COUNT(*)-COUNT(DISTINCT order_id) FROM raw_orders;"),
+
+        (11, 'Raw UTC timestamp rows', q11,
+         "SELECT COUNT(*) FROM raw_orders WHERE source_system='legacy_pos';"),
+
+        (12, 'Experiment night orders per user and lift', q12,
+         "SELECT experiment_group, COUNT(order_id)/COUNT(DISTINCT assigned_user_id) FROM experiment GROUP BY experiment_group;")
+    ]
+
+    return pd.DataFrame(
+        rows,
+        columns=[
+            'Q.No',
+            'Business Question',
+            'Answer',
+            'Query Logic'
+        ]
+    )
 
 def kpis(frame):
     n=len(frame); revenue=frame['_net'].sum(min_count=1); aov=frame['_gmv'].mean(); known=frame['_night'].notna(); share=frame['_night'].mean()*100 if known.any() else np.nan
@@ -262,6 +399,23 @@ def qview(i):
                 c=aux['cost_rider_by_hour']; table(c.head(200)); st.caption(f'{len(c):,} cost rows; showing first 200.')
 
 if page=='Overview':
+    st.subheader('Official Business Questions — Answer Table')
+    st.caption('Official calculations use all cities and the complete applicable analysis period, independent of sidebar filters.')
+
+    answers = official_answers()
+
+    st.dataframe(
+        answers,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.download_button(
+        'Download Answer Table CSV',
+        answers.to_csv(index=False).encode('utf-8'),
+        'zippto_official_answers.csv',
+        'text/csv'
+    )
     kpis(x); st.caption(meta['basis']); a,b=st.columns(2)
     with a: chart(x.groupby('_date').size(),'line','Daily orders')
     with b: chart(x.groupby('_city').size(),title='Orders by city')
